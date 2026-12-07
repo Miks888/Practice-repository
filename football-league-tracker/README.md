@@ -7,26 +7,51 @@ A Python desktop application for recording football match results and calculatin
 - Display a league table for 20 teams.
 - Record home and away match results.
 - Validate match scores and prevent teams from playing against themselves.
-- Automatically calculate matches played, wins, draws, losses, goals scored, goals conceded, goal difference, and points.
+- Calculate played matches, wins, draws, losses, goals scored, goals conceded, goal difference, and points.
 - Sort the table by points, goal difference, and goals scored.
-- Save results locally in a JSON file and load them when the application starts.
+- Store match results in a local SQLite database.
+- Apply numbered SQL database migrations automatically when the application starts.
+- Import existing `matches.json` data once, if that file exists.
 
 ## Requirements
 
-- Python 3
+- Python 3.10 or newer
 - Tkinter (usually included with standard Python installations)
+- SQLite (included with Python)
+
+No third-party Python packages are required.
 
 ## How to Run
 
-Open a terminal in the repository's root folder and run:
+Open a terminal in the project folder and run:
 
 ```bash
-python football-league-tracker/main.py
+python main.py
 ```
 
-## Data Storage
+## Database and migrations
 
-Match results are stored in `matches.json` in the application folder. The file is created when the first match result is saved.
+The application creates `matches.db` in the project folder on first launch.
+
+SQL migration files are stored in the `migrations/` folder. Each migration is applied once and recorded in the `schema_migrations` table. To change the database structure in the future, add a new numbered SQL file; do not edit a migration that has already been applied.
+
+If `matches.json` exists on first launch, its match results are imported into SQLite once. The import is recorded in `app_metadata`, so it will not be repeated on later launches. Keep a backup of the JSON file until you have confirmed that the imported results are present in the application.
+
+## Project structure
+
+```text
+football-league-tracker/
+├── main.py
+├── database.py
+├── matches.db              # created automatically
+├── app.log                 # created automatically
+├── migrations/
+│   └── 001_initial_schema.sql
+├── tests/
+│   └── test_standings.py
+├── .gitignore
+└── README.md
+```
 
 ## Scoring Rules
 
