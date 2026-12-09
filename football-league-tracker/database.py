@@ -195,15 +195,21 @@ class Database:
     def get_teams(self):
         """Return all database teams, keeping the familiar display order."""
 
-        rows = self.connection.execute(
-            "SELECT name FROM teams"
-        ).fetchall()
+        # Once API fixtures have been imported, show only the teams in that
+        # competition season. Before the first sync, retain the offline defaults.
+        api_rows = self.connection.execute("""
+            SELECT DISTINCT home_team AS name FROM matches WHERE external_id IS NOT NULL
+            UNION
+            SELECT DISTINCT away_team AS name FROM matches WHERE external_id IS NOT NULL
+            ORDER BY name
+        """).fetchall()
+        if api_rows:
+            return [row["name"] for row in api_rows]
 
+        rows = self.connection.execute("SELECT name FROM teams").fetchall()
         names = {row["name"] for row in rows}
-
         preferred = [team for team in DEFAULT_TEAMS if team in names]
         additional = sorted(names - set(preferred))
-
         return preferred + additional
 
     def upsert_api_team(self, name):
