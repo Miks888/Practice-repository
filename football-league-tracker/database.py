@@ -150,5 +150,111 @@ class Database:
                 (home, away, home_goals, away_goals),
             )
 
+    
+    def create_scenario(self, name, copy_real=False):
+        """Create a scenario, optionally copying finished real matches."""
+        name = name.strip()
+
+        if not name:
+            raise ValueError("Scenario name cannot be empty.")
+
+        with self.connection:
+            cursor = self.connection.execute(
+                "INSERT INTO scenarios (name) VALUES (?)",
+                (name,),
+            )
+            scenario_id = cursor.lastrowid
+
+            if copy_real:
+                self.connection.execute("""
+                    INSERT INTO scenario_matches (
+                        scenario_id,
+                        home_team,
+                        away_team,
+                        home_goals,
+                        away_goals
+                    )
+                    SELECT ?, home_team, away_team,
+                           home_goals, away_goals
+                    FROM matches
+                    WHERE status = 'finished'
+                """, (scenario_id,))
+
+        return scenario_id
+
+    def get_scenarios(self):
+        """Return all saved scenarios."""
+        rows = self.connection.execute("""
+            SELECT id, name, created_at, updated_at
+            FROM scenarios
+            ORDER BY created_at DESC, id DESC
+        """).fetchall()
+
+        return [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
+
+    def get_scenario_matches(self, scenario_id):
+        """Return matches belonging to one scenario."""
+        rows = self.connection.execute("""
+            SELECT home_team, away_team, home_goals, away_goals
+            FROM scenario_matches
+            WHERE scenario_id = ?
+            ORDER BY id
+        """, (scenario_id,)).fetchall()
+
+        return [
+            {
+                "home": row["home_team"],
+                "away": row["away_team"],
+                "home_goals": row["home_goals"],
+                "away_goals": row["away_goals"],
+            }
+            for row in rows
+        ]
+
+    def add_scenario_match(
+        self, scenario_id, home, away, home_goals, away_goals
+    ):
+        """Add a hypothetical match to a scenario."""
+        with self.connection:
+            self.connection.execute("""
+                INSERT INTO scenario_matches (
+                    scenario_id,
+                    home_team,
+                    away_team,
+                    home_goals,
+                    away_goals
+                )
+                VALUES (?, ?, ?, ?, ?)
+            """, (
+                scenario_id,
+                home,
+                away,
+                home_goals,
+                away_goals,
+            ))
+
+            self.connection.execute("""
+                UPDATE scenarios
+                SET updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            """, (scenario_id,))
+
+    def delete_scenario(self, scenario_id):
+        """Delete a scenario and its matches."""
+        with self.connection:
+            self.connection.execute(
+                "DELETE FROM scenarios WHERE id = ?",
+                (scenario_id,),
+            )
+
+
     def close(self):
         self.connection.close()
