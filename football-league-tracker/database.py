@@ -219,6 +219,72 @@ class Database:
             for row in rows
         ]
 
+    
+    def get_scenario_matches_with_ids(self, scenario_id):
+        """Return scenario matches including their database IDs."""
+        rows = self.connection.execute("""
+            SELECT id, home_team, away_team, home_goals, away_goals
+            FROM scenario_matches
+            WHERE scenario_id = ?
+            ORDER BY id
+        """, (scenario_id,)).fetchall()
+
+        return [
+            {
+                "id": row["id"],
+                "home": row["home_team"],
+                "away": row["away_team"],
+                "home_goals": row["home_goals"],
+                "away_goals": row["away_goals"],
+            }
+            for row in rows
+        ]
+
+    def update_scenario_match(
+        self, match_id, scenario_id, home, away,
+        home_goals, away_goals
+    ):
+        """Update a match belonging to a scenario."""
+        with self.connection:
+            cursor = self.connection.execute("""
+                UPDATE scenario_matches
+                SET home_team = ?,
+                    away_team = ?,
+                    home_goals = ?,
+                    away_goals = ?
+                WHERE id = ? AND scenario_id = ?
+            """, (
+                home, away, home_goals, away_goals,
+                match_id, scenario_id,
+            ))
+
+            if cursor.rowcount == 0:
+                raise ValueError("Scenario match was not found.")
+
+            self.connection.execute("""
+                UPDATE scenarios
+                SET updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            """, (scenario_id,))
+
+    def delete_scenario_match(self, match_id, scenario_id):
+        """Delete one match from a scenario."""
+        with self.connection:
+            cursor = self.connection.execute("""
+                DELETE FROM scenario_matches
+                WHERE id = ? AND scenario_id = ?
+            """, (match_id, scenario_id))
+
+            if cursor.rowcount == 0:
+                raise ValueError("Scenario match was not found.")
+
+            self.connection.execute("""
+                UPDATE scenarios
+                SET updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            """, (scenario_id,))
+
+
     def add_scenario_match(
         self, scenario_id, home, away, home_goals, away_goals
     ):
