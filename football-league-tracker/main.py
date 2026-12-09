@@ -5,6 +5,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 
 from database import Database
+from api_client import FootballDataClient, FootballDataError
 
 class FootballLeagueTracker:
     def __init__(self, root):
@@ -20,10 +21,11 @@ class FootballLeagueTracker:
         try:
             self.db = Database(self.data_file, legacy_json_file)
             self.teams = self.db.get_teams()
-            self.matches = self.db.get_matches()
+            self.matches = self.get_real_league_matches()
 
             self.active_scenario_id = None
             self.active_scenario_name = None
+            self.draft_matches = None
 
         except Exception as error:
             logging.exception("Could not initialize the application database.")
@@ -36,6 +38,9 @@ class FootballLeagueTracker:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.create_widgets()
         self.refresh_table()
+        # Fetch after the window is drawn. If the API is unavailable, the
+        # locally saved API-backed table remains available.
+        self.root.after(100, lambda: self.update_from_api(show_messages=False))
 
     def create_widgets(self):
         title = ttk.Label(
@@ -62,65 +67,90 @@ class FootballLeagueTracker:
         controls.pack(fill="x", padx=20, pady=8)
 
         ttk.Label(controls, text="Saved scenarios:").grid(
-            row=0, column=0, padx=6, pady=10
+            row=0, column=0, padx=6, pady=(8, 3), sticky="w"
         )
 
-        self.scenario_selection = tk.StringVar()
-
-        self.scenario_dropdown = ttk.Combobox(
-            controls,
-            textvariable=self.scenario_selection,
-            state="readonly",
-            width=28,
+        self.scenario_table = ttk.Treeview(
+            controls, columns=("name", "updated"), show="headings", height=3
         )
-        self.scenario_dropdown.grid(
-            row=0, column=1, padx=6, pady=10
+        self.scenario_table.heading("name", text="Scenario")
+        self.scenario_table.heading("updated", text="Last saved")
+        self.scenario_table.column("name", width=260, anchor="w")
+        self.scenario_table.column("updated", width=160, anchor="center")
+        self.scenario_table.grid(
+            row=1, column=0, columnspan=3, padx=6, pady=(0, 8), sticky="ew"
         )
+        controls.columnconfigure(2, weight=1)
 
-        ttk.Button(
-            controls,
-            text="Load Scenario",
-            command=self.load_selected_scenario,
-        ).grid(row=0, column=2, padx=6, pady=10)
+        buttons = ttk.Frame(controls)
+        buttons.grid(row=1, column=3, columnspan=5, padx=5, sticky="n")
 
-        ttk.Button(
-            controls,
-            text="Create Scenario",
-            command=self.create_scenario_dialog,
-        ).grid(row=0, column=3, padx=6, pady=10)
-
-        ttk.Button(
-            controls,
-            text="Delete Scenario",
-            command=self.delete_selected_scenario,
-        ).grid(row=0, column=4, padx=6, pady=10)
-
-        ttk.Button(
-            controls,
-            text="Manage Matches",
-            command=self.manage_scenario_matches,
-        ).grid(row=0, column=5, padx=6, pady=10)
-
-        ttk.Button(
-            controls,
-            text="Reset to Real Table",
-            command=self.reset_to_real_table,
-        ).grid(row=0, column=6, padx=6, pady=10)
+        ttk.Button(buttons, text="Load Scenario", command=self.load_selected_scenario).grid(row=0, column=0, padx=3, pady=3)
+        ttk.Button(buttons, text="Create Scenario", command=self.create_scenario_dialog).grid(row=0, column=1, padx=3, pady=3)
+        ttk.Button(buttons, text="Save as Scenario", command=self.save_draft_as_scenario).grid(row=0, column=2, padx=3, pady=3)
+        ttk.Button(buttons, text="Delete Scenario", command=self.delete_selected_scenario).grid(row=0, column=3, padx=3, pady=3)
+        ttk.Button(buttons, text="Manage Matches", command=self.manage_scenario_matches).grid(row=1, column=0, padx=3, pady=3)
+        ttk.Button(buttons, text="Reset to Real Table", command=self.reset_to_real_table).grid(row=1, column=1, padx=3, pady=3)
+        ttk.Button(buttons, text="Update from API", command=self.update_from_api).grid(row=1, column=2, padx=3, pady=3)
 
         self.scenario_label = ttk.Label(
-            controls,
-            text="Current view: Real League",
-            font=("Arial", 10, "bold"),
+            controls, text="Current view: La Liga Table", font=("Arial", 10, "bold")
         )
-        self.scenario_label.grid(
-            row=1, column=0, columnspan=7, pady=(0, 8)
-        )
-
+        self.scenario_label.grid(row=2, column=0, columnspan=8, pady=(0, 8))
         self.refresh_scenario_list()
 
-        
+    def update_from_api(self, show_messages=True):
+        """Refresh real league data without modifying saved scenarios."""
+        try:
+            client = FootballDataClient()
+            api_teams, api_matches = client.fetch_league_data()
 
-    
+            # Register teams first because matches reference teams by name.
+            for team_name in api_teams:
+                self.db.upsert_api_team(team_name)
+
+            # Upsert by the provider's match ID, making repeated updates safe.
+            for match in api_matches:
+                self.db.upsert_api_match(match)
+
+            self.teams = self.db.get_teams()
+            if self.active_scenario_id is None:
+                self.draft_matches = None
+                self.matches = self.get_real_league_matches()
+                self.refresh_table()
+
+            # Keep the team selectors in sync with the current API season.
+            if hasattr(self, "home_team"):
+                self.home_team.set(self.teams[0])
+                self.away_team.set(self.teams[1] if len(self.teams) > 1 else self.teams[0])
+                for widget in self.match_form.winfo_children():
+                    if isinstance(widget, ttk.Combobox):
+                        widget.configure(values=self.teams)
+
+            if show_messages:
+                messagebox.showinfo(
+                    "Update Complete",
+                    f"Updated {len(api_teams)} teams and {len(api_matches)} fixtures/results.\n"
+                    "Saved scenarios were not changed.",
+                )
+
+        except FootballDataError as error:
+            logging.warning("football-data.org update failed: %s", error)
+            if show_messages:
+                messagebox.showwarning(
+                    "API Update Unavailable",
+                    f"{error}\n\nThe existing database has been kept unchanged. "
+                    "You can still use the tracker offline.",
+                )
+        except Exception as error:
+            logging.exception("Unexpected API update failure.")
+            if show_messages:
+                messagebox.showerror(
+                    "Update Failed",
+                    f"The update could not be completed: {error}\n\n"
+                    "Existing data has been preserved as far as the completed database operations allow.",
+                )
+
     def manage_scenario_matches(self):
         if self.active_scenario_id is None:
             messagebox.showwarning(
@@ -376,63 +406,113 @@ class FootballLeagueTracker:
 
 
     def refresh_scenario_list(self):
-        scenarios = self.db.get_scenarios()
+        for item in self.scenario_table.get_children():
+            self.scenario_table.delete(item)
 
         self.scenario_lookup = {}
-
-        values = []
-
-        for scenario in scenarios:
-            display_name = (
-                f"{scenario['name']} (ID: {scenario['id']})"
+        for scenario in self.db.get_scenarios():
+            scenario_id = scenario["id"]
+            self.scenario_lookup[str(scenario_id)] = scenario_id
+            self.scenario_table.insert(
+                "", "end", iid=str(scenario_id),
+                values=(scenario["name"], scenario["updated_at"] or scenario["created_at"]),
             )
 
-            values.append(display_name)
-            self.scenario_lookup[display_name] = scenario["id"]
+    def get_selected_scenario_id(self):
+        selected = self.scenario_table.selection()
+        if not selected:
+            messagebox.showwarning("No Scenario Selected", "Select a scenario from the list first.")
+            return None
+        return self.scenario_lookup.get(selected[0])
 
-        self.scenario_dropdown["values"] = values
+    def get_real_league_matches(self):
+        """Prefer API-imported matches; fall back to local matches if none exist."""
+        all_matches = self.db.get_all_matches()
+        api_matches = [m for m in all_matches if m.get("external_id") is not None]
+        if api_matches:
+            return [
+                {"home": m["home"], "away": m["away"],
+                 "home_goals": m["home_goals"], "away_goals": m["away_goals"]}
+                for m in api_matches
+                if str(m.get("status", "")).lower() == "finished"
+                and m.get("home_goals") is not None and m.get("away_goals") is not None
+            ]
+        return self.db.get_matches()
 
-        if self.scenario_selection.get() not in values:
-            self.scenario_selection.set("")
+    def save_draft_as_scenario(self):
+        if self.active_scenario_id is not None:
+            messagebox.showinfo("Already a Scenario", "You are already editing a saved scenario. Changes are saved automatically.")
+            return
+        if self.draft_matches is None:
+            messagebox.showinfo("Nothing to Save", "Enter at least one match result first, then save it as a scenario.")
+            return
 
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Save as Scenario")
+        dialog.geometry("340x140")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        ttk.Label(dialog, text="Scenario name:").pack(pady=(15, 5))
+        name_var = tk.StringVar()
+        entry = ttk.Entry(dialog, textvariable=name_var, width=35)
+        entry.pack(pady=5)
+        entry.focus_set()
 
-    
+        def save():
+            name = name_var.get().strip()
+            if not name:
+                messagebox.showerror("Invalid Name", "Enter a scenario name.", parent=dialog)
+                return
+            try:
+                scenario_id = self.db.create_scenario(name, copy_real=False)
+                for match in self.draft_matches:
+                    self.db.add_scenario_match(
+                        scenario_id, match["home"], match["away"],
+                        int(match["home_goals"]), int(match["away_goals"])
+                    )
+                self.draft_matches = None
+                self.refresh_scenario_list()
+                dialog.destroy()
+                self.load_scenario(scenario_id)
+                messagebox.showinfo("Scenario Saved", f"'{name}' was saved to your scenarios list.")
+            except Exception as error:
+                logging.exception("Could not save draft scenario.")
+                messagebox.showerror("Save Failed", str(error), parent=dialog)
+
+        ttk.Button(dialog, text="Save", command=save).pack(pady=10)
+
     def create_scenario_dialog(self):
         dialog = tk.Toplevel(self.root)
         dialog.title("Create Scenario")
-        dialog.geometry("350x210")
+        dialog.geometry("390x220")
         dialog.resizable(False, False)
         dialog.transient(self.root)
         dialog.grab_set()
 
-        ttk.Label(
-            dialog,
-            text="Scenario name:"
-        ).pack(pady=(15, 5))
-
-        name_entry = ttk.Entry(dialog, width=35)
+        ttk.Label(dialog, text="Scenario name:").pack(pady=(15, 5))
+        name_entry = ttk.Entry(dialog, width=38)
         name_entry.pack(pady=5)
         name_entry.focus_set()
 
-        copy_real = tk.BooleanVar(value=True)
+        ttk.Label(dialog, text="Starting table:").pack(pady=(10, 3))
+        starting_option = tk.StringVar(value="copy")
 
         ttk.Radiobutton(
             dialog,
-            text="Copy current real league matches",
-            variable=copy_real,
-            value=True,
-        ).pack(anchor="w", padx=25, pady=5)
+            text="Blank table (no match results)",
+            variable=starting_option,
+            value="blank",
+        ).pack(anchor="w", padx=35)
 
         ttk.Radiobutton(
             dialog,
-            text="Start with an empty scenario",
-            variable=copy_real,
-            value=False,
-        ).pack(anchor="w", padx=25, pady=5)
+            text="Copy current La Liga table and results",
+            variable=starting_option,
+            value="copy",
+        ).pack(anchor="w", padx=35)
 
         def save_scenario():
             name = name_entry.get().strip()
-
             if not name:
                 messagebox.showerror(
                     "Invalid Name",
@@ -442,26 +522,29 @@ class FootballLeagueTracker:
                 return
 
             try:
-                scenario_id = self.db.create_scenario(
-                    name,
-                    copy_real=copy_real.get(),
-                )
+                scenario_id = self.db.create_scenario(name, copy_real=False)
+
+                # Copy only completed real-league results when requested.
+                # The scenario uses its own stored matches after creation.
+                if starting_option.get() == "copy":
+                    for match in self.get_real_league_matches():
+                        self.db.add_scenario_match(
+                            scenario_id,
+                            match["home"],
+                            match["away"],
+                            int(match["home_goals"]),
+                            int(match["away_goals"]),
+                        )
 
                 self.refresh_scenario_list()
-                for display_name, saved_id in self.scenario_lookup.items():
-                         if saved_id == scenario_id:
-                            self.scenario_selection.set(display_name)
-                            break
-                self.load_scenario(scenario_id)
-
                 dialog.destroy()
-
+                self.load_scenario(scenario_id)
                 messagebox.showinfo(
                     "Scenario Created",
-                    f"Scenario '{name}' was created.",
-                    parent=self.root,
+                    f"Scenario '{name}' was created."
+                    + (" It starts with a blank table." if starting_option.get() == "blank"
+                       else " It contains a copy of the current La Liga results."),
                 )
-
             except Exception as error:
                 logging.exception("Could not create scenario.")
                 messagebox.showerror(
@@ -470,17 +553,12 @@ class FootballLeagueTracker:
                     parent=dialog,
                 )
 
-        ttk.Button(
-            dialog,
-            text="Create",
-            command=save_scenario,
-        ).pack(pady=12)
-
+        ttk.Button(dialog, text="Create", command=save_scenario).pack(pady=12)
 
     def create_match_form(self):
         self.match_form = ttk.LabelFrame(
            self.root,
-           text="Enter Real League Match Result"
+           text="Enter Match Result"
         )
         form = self.match_form
         form.pack(fill="x", padx=20, pady=8)
@@ -513,7 +591,7 @@ class FootballLeagueTracker:
         )
 
         ttk.Button(form, text="Save Result", command=self.add_match).grid(
-            row=1, column=0, columnspan=8, pady=(0, 10)
+            row=1, column=0, columnspan=4, pady=(0, 10)
         )
 
     def create_standings_table(self):
@@ -575,10 +653,13 @@ class FootballLeagueTracker:
         
         try:
             if self.active_scenario_id is None:
-                self.db.add_match(
-                    home, away, home_goals, away_goals
-                )
-                self.matches = self.db.get_matches()
+                if self.draft_matches is None:
+                    self.draft_matches = list(self.get_real_league_matches())
+                self.draft_matches.append({
+                    "home": home, "away": away,
+                    "home_goals": home_goals, "away_goals": away_goals,
+                })
+                self.matches = self.draft_matches
 
             else:
                 self.db.add_scenario_match(
@@ -603,7 +684,8 @@ class FootballLeagueTracker:
 
         self.refresh_table()
         messagebox.showinfo(
-            "Result Saved", f"{home} {home_goals} - {away_goals} {away}"
+            "Result Added", f"{home} {home_goals} - {away_goals} {away}\n\n"
+            + ("This is a temporary change. Use 'Save as Scenario' to keep it." if self.active_scenario_id is None else "Scenario updated.")
         )
 
     def calculate_standings(self):
@@ -635,17 +717,9 @@ class FootballLeagueTracker:
 
     
     def load_selected_scenario(self):
-        selected = self.scenario_selection.get()
-
-        if not selected:
-            messagebox.showwarning(
-                "No Scenario Selected",
-                "Select a scenario first.",
-            )
-            return
-
-        scenario_id = self.scenario_lookup[selected]
-        self.load_scenario(scenario_id)
+        scenario_id = self.get_selected_scenario_id()
+        if scenario_id is not None:
+            self.load_scenario(scenario_id)
 
     def load_scenario(self, scenario_id):
         scenarios = self.db.get_scenarios()
@@ -675,7 +749,7 @@ class FootballLeagueTracker:
         )
 
         self.match_form.config(
-           text=f"Enter Scenario Match Result — {scenario['name']}"
+           text=f"Enter Match Result — {scenario['name']}"
         )
 
         self.refresh_table()
@@ -684,30 +758,24 @@ class FootballLeagueTracker:
         self.active_scenario_id = None
         self.active_scenario_name = None
 
-        self.matches = self.db.get_matches()
+        self.draft_matches = None
+        self.matches = self.get_real_league_matches()
 
         self.scenario_label.config(
-            text="Current view: Real League"
+            text="Current view: La Liga Table"
         )
 
         self.match_form.config(
-            text="Enter Real League Match Result"
+            text="Enter Match Result"
         )
 
 
         self.refresh_table()
 
     def delete_selected_scenario(self):
-        selected = self.scenario_selection.get()
-
-        if not selected:
-            messagebox.showwarning(
-                "No Scenario Selected",
-                "Select a scenario first.",
-            )
+        scenario_id = self.get_selected_scenario_id()
+        if scenario_id is None:
             return
-
-        scenario_id = self.scenario_lookup[selected]
 
         if not messagebox.askyesno(
             "Delete Scenario",
